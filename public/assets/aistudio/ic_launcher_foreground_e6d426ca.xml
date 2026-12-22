@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54">
+        <!-- Palette body -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M68,30 C56,26 40,32 32,42 C23,54 26,70 38,78 C43,82 50,84 56,82 C61,80 64,74 62,69 C60,65 63,61 68,62 C73,63 78,60 80,55 C84,45 80,34 68,30 Z" />
+        <!-- Palette thumb hole -->
+        <path
+            android:fillColor="#241B48"
+            android:pathData="M42,66 C42,63.2 44.2,61 47,61 C49.8,61 52,63.2 52,66 C52,68.8 49.8,71 47,71 C44.2,71 42,68.8 42,66 Z" />
+        <!-- Paint color spots on palette -->
+        <!-- Spot 1: Cyan -->
+        <path
+            android:fillColor="#06B6D4"
+            android:pathData="M37,45 C37,42.8 38.8,41 41,41 C43.2,41 45,42.8 45,45 C45,47.2 43.2,49 41,49 C38.8,49 37,47.2 37,45 Z" />
+        <!-- Spot 2: Amber/Gold -->
+        <path
+            android:fillColor="#F59E0B"
+            android:pathData="M48,37 C48,34.8 49.8,33 52,33 C54.2,33 56,34.8 56,37 C56,39.2 54.2,41 52,41 C49.8,41 48,39.2 48,37 Z" />
+        <!-- Spot 3: Rose / Pink -->
+        <path
+            android:fillColor="#EC4899"
+            android:pathData="M61,38 C61,35.8 62.8,34 65,34 C67.2,34 69,35.8 69,38 C69,40.2 67.2,42 65,42 C62.8,42 61,40.2 61,38 Z" />
+        <!-- Spot 4: Violet -->
+        <path
+            android:fillColor="#8B5CF6"
+            android:pathData="M71,48 C71,45.8 72.8,44 75,44 C77.2,44 79,45.8 79,48 C79,50.2 77.2,52 75,52 C72.8,52 71,50.2 71,48 Z" />
+        <!-- Brush handle -->
+        <path
+            android:fillColor="#D97706"
+            android:pathData="M67.5,70.5 L84,87 C84.8,87.8 86.2,87.8 87,87 L87,87 C87.8,86.2 87.8,84.8 87,84 L70.5,67.5 Z" />
+        <!-- Brush ferrule -->
+        <path
+            android:fillColor="#94A3B8"
+            android:pathData="M65.5,68.5 L69,72 L72,69 L68.5,65.5 Z" />
+        <!-- Brush tip bristles -->
+        <path
+            android:fillColor="#3B82F6"
+            android:pathData="M65.5,68.5 C64,67 60,67.5 59,69 C60.5,70 61,74 62.5,72.5 L69,72 Z" />
+    </group>
+</vector>

@@ -1,0 +1,6 @@
+{
+  "name": "Paint Studio",
+  "description": "Professional painting and drawing studio with custom canvas aspect ratios, reference photo tracing layer, stroke smoothing controls, undo/redo, text tools, and ultra-HD 4K/8K JPEG/PNG & vector SVG export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
