@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Check,
   CheckSquare,
   Copy,
@@ -36,6 +37,7 @@ import {
   TextElement,
   defaultShadow,
 } from '../model/paintModels';
+import { ccwDegFromClockwise } from '../model/angleGuideUtils';
 import { splitContoursIntoShapes } from '../model/filledPathUtils';
 import { computeSelectionBounds } from '../model/strokeSmoother';
 import { PaintStore } from '../state/usePaintStore';
@@ -187,10 +189,18 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
     setRotateDeg(0);
   };
 
+  const getCurrentDisplayAngle = (cwRotDeg: number): number => {
+    if (firstText) return ccwDegFromClockwise(firstText.rotation);
+    return ccwDegFromClockwise(cwRotDeg);
+  };
+
   const handleSizeSliderStart = () => {
     draggingSliderRef.current = true;
     ensureBaseline();
     store.beginDragBaseline();
+    if (state.showAngleGuide) {
+      store.setActiveRotationDeg(getCurrentDisplayAngle(rotateDeg));
+    }
   };
 
   const handleSizeSliderChange = (nextPct: number) => {
@@ -199,6 +209,9 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
     if (!wasDragging) store.beginDragBaseline();
     const base = ensureBaseline();
     setSizePercent(clamped);
+    if (state.showAngleGuide) {
+      store.setActiveRotationDeg(getCurrentDisplayAngle(rotateDeg));
+    }
     if (base) {
       const s = clamped / 100;
       ignoreNextSyncRef.current = true;
@@ -213,7 +226,12 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
         0
       );
     }
-    if (!wasDragging) store.commitDragBaseline();
+    if (!wasDragging) {
+      store.commitDragBaseline();
+      if (state.showAngleGuide) {
+        store.flashActiveRotationDeg(getCurrentDisplayAngle(rotateDeg));
+      }
+    }
   };
 
   const handleSliderEnd = () => {
@@ -228,7 +246,9 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
     draggingSliderRef.current = true;
     ensureBaseline();
     store.beginDragBaseline();
-    store.setActiveRotationDeg(rotateDeg);
+    if (state.showAngleGuide) {
+      store.setActiveRotationDeg(ccwDegFromClockwise(rotateDeg));
+    }
   };
 
   const handleRotateSliderChange = (nextDeg: number) => {
@@ -237,7 +257,10 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
     if (!wasDragging) store.beginDragBaseline();
     const base = ensureBaseline();
     setRotateDeg(clamped);
-    store.setActiveRotationDeg(clamped);
+    const displayAngle = ccwDegFromClockwise(clamped);
+    if (state.showAngleGuide) {
+      store.setActiveRotationDeg(displayAngle);
+    }
     if (base) {
       const s = sizePercent / 100;
       ignoreNextSyncRef.current = true;
@@ -254,7 +277,11 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
     }
     if (!wasDragging) {
       store.commitDragBaseline();
-      store.setActiveRotationDeg(null);
+      if (state.showAngleGuide) {
+        store.flashActiveRotationDeg(displayAngle);
+      } else {
+        store.setActiveRotationDeg(null);
+      }
     }
   };
 
@@ -278,6 +305,9 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
       );
     }
     store.commitDragBaseline();
+    if (state.showAngleGuide) {
+      store.flashActiveRotationDeg(getCurrentDisplayAngle(rotateDeg));
+    }
   };
 
   const switchTab = (tab: DockTab) => {
@@ -588,15 +618,26 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
         )}
 
         {canMakeBrush && (
-          <button
-            type="button"
-            onClick={() => store.createCustomBrushFromSelection()}
-            title="Save selected element as a reusable brush"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200 whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Stamp className="w-3.5 h-3.5" />
-            Add to Brush
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => store.setModal('showSaveElementModal', true)}
+              title="Save selected element to My Elements library to reuse anytime"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-teal-500/20 hover:bg-teal-500/30 border-teal-400/50 text-teal-200 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              Save Element
+            </button>
+            <button
+              type="button"
+              onClick={() => store.createCustomBrushFromSelection()}
+              title="Save selected element as a reusable brush"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Stamp className="w-3.5 h-3.5" />
+              Add to Brush
+            </button>
+          </>
         )}
       </div>
 
@@ -794,7 +835,7 @@ export const ElementTransformBar: React.FC<ElementTransformBarProps> = ({ store 
                 className="flex-1 accent-violet-400"
               />
               <span className="text-xs font-mono-tabular font-bold text-violet-200 w-12 text-right shrink-0">
-                {rotateDeg}°
+                {ccwDegFromClockwise(rotateDeg)}°
               </span>
             </div>
 

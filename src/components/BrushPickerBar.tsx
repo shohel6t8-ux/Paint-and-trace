@@ -13,7 +13,6 @@ import {
   Pen,
   PenTool,
   Pencil,
-  SlidersHorizontal,
   Sparkles,
   SprayCan,
   Stamp,
@@ -327,22 +326,6 @@ export const BrushPickerBar: React.FC<BrushPickerBarProps> = ({ store }) => {
       {/* Horizontal Scrollable Brush Strip */}
       <div className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto studio-scroll">
         {PRIMARY_BRUSHES.map(renderBrushBtn)}
-
-        {/* Size / Opacity Quick Pill Trigger */}
-        <button
-          type="button"
-          onClick={() => store.setModal('showBrushSettings', true)}
-          title="Brush Size, Opacity & Stabilization Settings"
-          className="flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 whitespace-nowrap shrink-0 transition-colors"
-        >
-          <div className="flex items-center gap-1 text-[11px] font-bold font-mono-tabular leading-none">
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{Math.round(state.strokeWidth)}px</span>
-          </div>
-          <span className="text-[10px] font-mono-tabular text-indigo-300/80 leading-none">
-            {Math.round(state.strokeAlpha * 100)}%
-          </span>
-        </button>
 
         {SECONDARY_BRUSHES.map(renderBrushBtn)}
 

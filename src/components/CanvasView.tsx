@@ -15,6 +15,12 @@ import {
   TextElement,
   getVirtualDimensions,
 } from '../model/paintModels';
+import {
+  buildProtractorArcPath,
+  ccwDegFromClockwise,
+  computeHorizontalAngleDeg,
+  isCardinalAngle,
+} from '../model/angleGuideUtils';
 import { computeSelectionBounds, hitTestStroke, hitTestText } from '../model/strokeSmoother';
 import { PaintStore } from '../state/usePaintStore';
 
@@ -80,6 +86,27 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
   const activeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderCacheRef = useRef<BrushRenderCache>(new BrushRenderCache());
+
+  // Zero-lag SVG protractor angle guide refs (updated imperatively without React re-renders)
+  const angleGroupRef = useRef<SVGGElement | null>(null);
+  const angleAxisRef = useRef<SVGLineElement | null>(null);
+  const angleAxisLabelRef = useRef<SVGTextElement | null>(null);
+  const angleRayRef = useRef<SVGLineElement | null>(null);
+  const angleArcRef = useRef<SVGPathElement | null>(null);
+  const anglePivotDotRef = useRef<SVGCircleElement | null>(null);
+  const angleEndDotRef = useRef<SVGCircleElement | null>(null);
+  const angleBadgeRef = useRef<HTMLDivElement | null>(null);
+  const angleBadgeTextRef = useRef<HTMLSpanElement | null>(null);
+  const angleHideTimerRef = useRef<number | null>(null);
+  const showAngleGuideRef = useRef<boolean>(state.showAngleGuide);
+  showAngleGuideRef.current = state.showAngleGuide;
+  const viewportGeoRef = useRef<{ originX: number; originY: number; effectiveScale: number; w: number; h: number }>({
+    originX: 0,
+    originY: 0,
+    effectiveScale: 1,
+    w: 800,
+    h: 600,
+  });
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
   const [marqueeRect, setMarqueeRect] = useState<[number, number, number, number] | null>(null);
@@ -165,6 +192,143 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
 
   const geoRef = useRef(viewportGeo);
   geoRef.current = viewportGeo;
+
+  viewportGeoRef.current = {
+    originX: viewportGeo.originX,
+    originY: viewportGeo.originY,
+    effectiveScale: viewportGeo.effectiveScale,
+    w: viewportSize.w,
+    h: viewportSize.h,
+  };
+
+  const clearAngleHideTimer = useCallback(() => {
+    if (angleHideTimerRef.current !== null) {
+      window.clearTimeout(angleHideTimerRef.current);
+      angleHideTimerRef.current = null;
+    }
+  }, []);
+
+  const hideAngleGuideDom = useCallback(
+    (delayMs = 0) => {
+      clearAngleHideTimer();
+      const applyHide = () => {
+        if (angleGroupRef.current) angleGroupRef.current.style.display = 'none';
+        if (angleBadgeRef.current) angleBadgeRef.current.style.display = 'none';
+      };
+      if (delayMs > 0) {
+        angleHideTimerRef.current = window.setTimeout(() => {
+          applyHide();
+          angleHideTimerRef.current = null;
+        }, delayMs);
+      } else {
+        applyHide();
+      }
+    },
+    [clearAngleHideTimer]
+  );
+
+  const updateAngleGuideDom = useCallback(
+    (
+      originVx: number,
+      originVy: number,
+      targetVx: number,
+      targetVy: number,
+      options?: { overrideDeg?: number; accent?: 'draw' | 'transform' }
+    ) => {
+      if (!showAngleGuideRef.current) {
+        hideAngleGuideDom(0);
+        return;
+      }
+      clearAngleHideTimer();
+      const geo = viewportGeoRef.current;
+      const sx1 = geo.originX + originVx * geo.effectiveScale;
+      const sy1 = geo.originY + originVy * geo.effectiveScale;
+      const sx2 = geo.originX + targetVx * geo.effectiveScale;
+      const sy2 = geo.originY + targetVy * geo.effectiveScale;
+      const dist = Math.hypot(sx2 - sx1, sy2 - sy1);
+
+      if (dist < 10 && options?.overrideDeg === undefined) {
+        hideAngleGuideDom(0);
+        return;
+      }
+
+      const rawDeg =
+        options?.overrideDeg !== undefined
+          ? options.overrideDeg
+          : computeHorizontalAngleDeg(originVx, originVy, targetVx, targetVy);
+      const displayDeg = ((Math.round(rawDeg) % 360) + 360) % 360;
+      const cardinal = isCardinalAngle(displayDeg);
+      const accentHex = cardinal
+        ? '#34D399'
+        : options?.accent === 'transform'
+          ? '#A78BFA'
+          : '#22D3EE';
+
+      const axisLen = Math.max(54, Math.min(140, Math.max(dist, 68)));
+      const arcRadius = Math.max(26, Math.min(54, dist * 0.42 || 38));
+      const arcPath = buildProtractorArcPath(sx1, sy1, arcRadius, displayDeg);
+
+      if (angleGroupRef.current) angleGroupRef.current.style.display = 'inline';
+      if (angleAxisRef.current) {
+        angleAxisRef.current.setAttribute('x1', sx1.toFixed(1));
+        angleAxisRef.current.setAttribute('y1', sy1.toFixed(1));
+        angleAxisRef.current.setAttribute('x2', (sx1 + axisLen).toFixed(1));
+        angleAxisRef.current.setAttribute('y2', sy1.toFixed(1));
+      }
+      if (angleAxisLabelRef.current) {
+        angleAxisLabelRef.current.setAttribute('x', (sx1 + axisLen + 6).toFixed(1));
+        angleAxisLabelRef.current.setAttribute('y', (sy1 + 4).toFixed(1));
+      }
+      if (angleRayRef.current) {
+        angleRayRef.current.setAttribute('x1', sx1.toFixed(1));
+        angleRayRef.current.setAttribute('y1', sy1.toFixed(1));
+        angleRayRef.current.setAttribute('x2', sx2.toFixed(1));
+        angleRayRef.current.setAttribute('y2', sy2.toFixed(1));
+        angleRayRef.current.setAttribute('stroke', accentHex);
+      }
+      if (angleArcRef.current) {
+        angleArcRef.current.setAttribute('d', arcPath);
+        angleArcRef.current.setAttribute('stroke', accentHex);
+      }
+      if (anglePivotDotRef.current) {
+        anglePivotDotRef.current.setAttribute('cx', sx1.toFixed(1));
+        anglePivotDotRef.current.setAttribute('cy', sy1.toFixed(1));
+        anglePivotDotRef.current.setAttribute('fill', accentHex);
+      }
+      if (angleEndDotRef.current) {
+        angleEndDotRef.current.setAttribute('cx', sx2.toFixed(1));
+        angleEndDotRef.current.setAttribute('cy', sy2.toFixed(1));
+        angleEndDotRef.current.setAttribute('stroke', accentHex);
+      }
+
+      if (angleBadgeRef.current && angleBadgeTextRef.current) {
+        angleBadgeTextRef.current.textContent = `${displayDeg}°`;
+        angleBadgeRef.current.style.display = 'flex';
+        angleBadgeRef.current.style.borderColor = cardinal
+          ? 'rgba(52, 211, 153, 0.85)'
+          : options?.accent === 'transform'
+            ? 'rgba(167, 139, 250, 0.85)'
+            : 'rgba(34, 211, 238, 0.85)';
+        angleBadgeRef.current.style.color = cardinal ? '#A7F3D0' : '#F8FAFC';
+
+        const bx = Math.max(40, Math.min(geo.w - 40, sx2 + (sx2 >= sx1 ? 26 : -26)));
+        const by = Math.max(18, Math.min(geo.h - 32, sy2 - 36));
+        angleBadgeRef.current.style.left = `${bx.toFixed(1)}px`;
+        angleBadgeRef.current.style.top = `${by.toFixed(1)}px`;
+      }
+    },
+    [clearAngleHideTimer, hideAngleGuideDom]
+  );
+
+  useEffect(() => {
+    if (!state.showAngleGuide) {
+      hideAngleGuideDom(0);
+    }
+  }, [hideAngleGuideDom, state.showAngleGuide]);
+
+  useEffect(() => {
+    return () => clearAngleHideTimer();
+  }, [clearAngleHideTimer]);
 
   const screenToVirtual = useCallback(
     (clientX: number, clientY: number): { vx: number; vy: number; sx: number; sy: number } => {
@@ -489,7 +653,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
       }
 
       store.beginDragBaseline();
-      if (handle === 'rotate') {
+      if (handle === 'rotate' && state.showAngleGuide) {
         store.setActiveRotationDeg(0);
       }
       gestureRef.current = {
@@ -507,7 +671,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
         proportional: !state.isTransformMode && (handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw'),
       };
     },
-    [screenToVirtual, selectionBounds, state.isTransformMode, state.strokes, state.textElements, store]
+    [screenToVirtual, selectionBounds, state.isTransformMode, state.showAngleGuide, state.strokes, state.textElements, store]
   );
 
   const handlePointerDown = useCallback(
@@ -794,9 +958,16 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
           if (e.shiftKey) {
             deltaDeg = Math.round(deltaDeg / 15) * 15;
           }
-          const rounded = Math.round(deltaDeg);
-          const normalized = rounded === 360 ? 360 : ((rounded % 360) + 360) % 360;
-          store.setActiveRotationDeg(normalized);
+          const ccwDeg = ccwDegFromClockwise(deltaDeg);
+          if (state.showAngleGuide) {
+            store.setActiveRotationDeg(ccwDeg);
+            updateAngleGuideDom(g.pivotX, g.pivotY, vx, vy, {
+              overrideDeg: ccwDeg,
+              accent: 'transform',
+            });
+          } else {
+            store.setActiveRotationDeg(null);
+          }
           store.applyFreeTransformLive(g.baseStrokes, g.baseTexts, g.pivotX, g.pivotY, 1, 1, deltaDeg, 0);
           return;
         }
@@ -829,6 +1000,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
           }
         }
         store.applyFreeTransformLive(g.baseStrokes, g.baseTexts, pivotX, pivotY, scaleX, scaleY, 0, 0);
+        if (state.showAngleGuide) {
+          const deg = computeHorizontalAngleDeg(pivotX, pivotY, vx, vy);
+          updateAngleGuideDom(pivotX, pivotY, vx, vy, {
+            overrideDeg: deg,
+            accent: 'transform',
+          });
+        }
         return;
       }
 
@@ -934,6 +1112,12 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
         if (didAppend) {
           // Synchronous 0ms direct canvas paint — tracks finger 1:1 instantly!
           paintLiveStrokeImmediate();
+          const live = liveStrokeRef.current;
+          if (live && live.stroke.points.length >= 2 && showAngleGuideRef.current) {
+            const p0 = live.stroke.points[0];
+            const pN = live.stroke.points[live.stroke.points.length - 1];
+            updateAngleGuideDom(p0.x, p0.y, pN.x, pN.y, { accent: 'draw' });
+          }
         }
       }
     },
@@ -949,7 +1133,9 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
       state.isCanvasLocked,
       state.isZoomMode,
       state.referenceLayer,
+      state.showAngleGuide,
       store,
+      updateAngleGuideDom,
       viewportSize.h,
       viewportSize.w,
       virtualH,
@@ -973,6 +1159,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
           const finished = liveStrokeRef.current.stroke;
           liveStrokeRef.current = null;
           store.commitLiveStroke(finished);
+          if (finished.points.length >= 2 && showAngleGuideRef.current) {
+            hideAngleGuideDom(1200);
+          } else {
+            hideAngleGuideDom(0);
+          }
+        } else {
+          hideAngleGuideDom(0);
         }
       } else if (g.kind === 'move_selection') {
         if (!g.moved && state.isMultiSelectActive) {
@@ -980,6 +1173,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
         }
         store.commitDragBaseline();
       } else if (g.kind === 'resize_or_transform') {
+        hideAngleGuideDom(800);
         store.setActiveRotationDeg(null);
         store.commitDragBaseline();
       } else if (g.kind === 'marquee') {
@@ -999,7 +1193,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
         }
       }
     },
-    [clearLongPressTimer, state.isMultiSelectActive, store]
+    [clearLongPressTimer, hideAngleGuideDom, state.isMultiSelectActive, store]
   );
 
   const handleWheel = useCallback(
@@ -1181,7 +1375,103 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
               </g>
             );
           })}
+
+        {/* Selection Protractor Overlay when using Size / Rotate sliders or quick-rotate */}
+        {state.showAngleGuide && screenSelBox && state.activeRotationDeg !== null && (() => {
+          const cx = screenSelBox.cx;
+          const cy = screenSelBox.cy;
+          const r = 38;
+          const deg = ((Math.round(state.activeRotationDeg) % 360) + 360) % 360;
+          const rad = (deg * Math.PI) / 180;
+          const rayLen = 68;
+          const accent = isCardinalAngle(deg) ? '#34D399' : '#A78BFA';
+          const arcD = buildProtractorArcPath(cx, cy, r, deg);
+          return (
+            <g>
+              <line
+                x1={cx}
+                y1={cy}
+                x2={cx + rayLen}
+                y2={cy}
+                stroke="rgba(226,232,240,0.55)"
+                strokeWidth={1.25}
+                strokeDasharray="4 3"
+              />
+              <text
+                x={cx + rayLen + 5}
+                y={cy + 3.5}
+                fill="rgba(226,232,240,0.75)"
+                fontSize={10}
+                fontWeight={700}
+                fontFamily="ui-monospace, monospace"
+              >
+                0°
+              </text>
+              {arcD && (
+                <path
+                  d={arcD}
+                  fill="none"
+                  stroke={accent}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                />
+              )}
+              <line
+                x1={cx}
+                y1={cy}
+                x2={cx + Math.cos(rad) * rayLen}
+                y2={cy - Math.sin(rad) * rayLen}
+                stroke={accent}
+                strokeWidth={1.75}
+              />
+              <circle cx={cx} cy={cy} r={3.5} fill={accent} stroke="#0F121D" strokeWidth={1.2} />
+            </g>
+          );
+        })()}
+
+        {/* Zero-lag Imperative Protractor Overlay (Draw, Rotate Handle, Corner/Edge Resize) */}
+        <g ref={angleGroupRef} style={{ display: 'none' }}>
+          <line
+            ref={angleAxisRef}
+            stroke="rgba(226,232,240,0.6)"
+            strokeWidth={1.4}
+            strokeDasharray="5 4"
+          />
+          <text
+            ref={angleAxisLabelRef}
+            fill="rgba(226,232,240,0.8)"
+            fontSize={10}
+            fontWeight={700}
+            fontFamily="ui-monospace, monospace"
+          >
+            0°
+          </text>
+          <path
+            ref={angleArcRef}
+            fill="none"
+            stroke="#22D3EE"
+            strokeWidth={2.2}
+            strokeLinecap="round"
+          />
+          <line
+            ref={angleRayRef}
+            stroke="#22D3EE"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+          />
+          <circle ref={anglePivotDotRef} r={4} fill="#22D3EE" stroke="#0F121D" strokeWidth={1.4} />
+          <circle ref={angleEndDotRef} r={4.5} fill="#0F121D" stroke="#22D3EE" strokeWidth={2} />
+        </g>
       </svg>
+
+      {/* Zero-lag Floating Live Angle Badge (Drawing & Handle Resize/Rotate) */}
+      <div
+        ref={angleBadgeRef}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute z-30 -translate-x-1/2 items-center gap-1 px-2.5 py-1 rounded-lg bg-[#141724]/95 border border-cyan-400/80 shadow-xl backdrop-blur-sm text-xs font-bold font-mono-tabular text-white whitespace-nowrap"
+      >
+        <span ref={angleBadgeTextRef}>0°</span>
+      </div>
 
       {/* Interactive Selection Box & Transform Handles */}
       {screenSelBox && (
@@ -1261,8 +1551,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({ store }) => {
         </div>
       )}
 
-      {/* Live Rotation Degree Badge (clamped inside viewport for handle, slider, or quick-rotate) */}
-      {screenSelBox && state.activeRotationDeg !== null && (
+      {/* Live Rotation Degree Badge (clamped inside viewport for handle, slider, size, or quick-rotate) */}
+      {state.showAngleGuide && screenSelBox && state.activeRotationDeg !== null && (
         <div
           className="pointer-events-none absolute z-30 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#141724]/95 border border-violet-400/75 shadow-xl backdrop-blur-sm text-xs font-bold font-mono-tabular text-violet-100 whitespace-nowrap"
           style={{

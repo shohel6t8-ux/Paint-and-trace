@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
+  Bookmark,
   CheckSquare,
+  Compass,
   Download,
   Hand,
   ImagePlus,
@@ -19,14 +21,17 @@ import {
 import { ArtboardSettingsModal } from './components/ArtboardSettingsModal';
 import { BrushPickerBar } from './components/BrushPickerBar';
 import { BrushSettingsModal } from './components/BrushSettingsModal';
+import { BrushSizeBar } from './components/BrushSizeBar';
 import { CanvasView } from './components/CanvasView';
 import { ColorPickerModal } from './components/ColorPickerModal';
 import { CustomBrushModal } from './components/CustomBrushModal';
 import { ElementTransformBar } from './components/ElementTransformBar';
+import { ElementsLibraryModal } from './components/ElementsLibraryModal';
 import { ExportModal } from './components/ExportModal';
 import { ImageTraceModal } from './components/ImageTraceModal';
 import { QuickPaletteRow } from './components/QuickPaletteRow';
 import { ReferenceLayerModal } from './components/ReferenceLayerModal';
+import { SaveElementModal } from './components/SaveElementModal';
 import { ShapeSuggestionPopup } from './components/ShapeSuggestionPopup';
 import { TextEditorModal } from './components/TextEditorModal';
 import { getCanvasSizeLabel } from './model/paintModels';
@@ -80,6 +85,25 @@ export default function App() {
           >
             <ImagePlus className="w-3.5 h-3.5" />
             <span className="hidden xs:inline">Tracing Photo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => store.setModal('showElementsLibraryModal', true)}
+            title="My Saved Elements Library"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              state.savedElements.length > 0
+                ? 'bg-teal-500/15 hover:bg-teal-500/25 border-teal-400/45 text-teal-200'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5 text-teal-300" />
+            <span className="hidden xs:inline">Elements</span>
+            {state.savedElements.length > 0 && (
+              <span className="px-1 py-0 rounded bg-teal-400/20 text-[10px] font-mono-tabular font-bold text-teal-200 leading-tight">
+                {state.savedElements.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -151,6 +175,24 @@ export default function App() {
           >
             <MousePointer2 className="w-3.5 h-3.5" />
             <span>Select</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={store.toggleAngleGuide}
+            title={
+              state.showAngleGuide
+                ? 'Hide 0°–360° Angle Guide while drawing, transforming & resizing'
+                : 'Show 0°–360° Angle Guide while drawing, transforming & resizing'
+            }
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              state.showAngleGuide
+                ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-400'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>Angle</span>
           </button>
 
           <button
@@ -276,6 +318,7 @@ export default function App() {
           <ElementTransformBar store={store} />
         ) : (
           <>
+            <BrushSizeBar store={store} />
             <QuickPaletteRow store={store} />
             <BrushPickerBar store={store} />
           </>
@@ -290,6 +333,8 @@ export default function App() {
       {state.showTextEditor && <TextEditorModal store={store} />}
       {state.showCustomBrushModal && <CustomBrushModal store={store} />}
       {state.showImageTraceModal && <ImageTraceModal store={store} />}
+      {state.showSaveElementModal && <SaveElementModal store={store} />}
+      {state.showElementsLibraryModal && <ElementsLibraryModal store={store} />}
       {state.showExportDialog && <ExportModal store={store} />}
 
       {/* Clear Artboard Confirmation Dialog */}

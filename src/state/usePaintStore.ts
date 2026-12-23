@@ -21,6 +21,8 @@ import {
   PaintPoint,
   PaintStroke,
   ReferenceLayer,
+  SAVED_ELEMENT_CATEGORIES,
+  SavedElementItem,
   ShadowDirection,
   StrokeSmoothing,
   TextElement,
@@ -52,6 +54,14 @@ import {
   transformTextsAffine,
 } from '../model/strokeSmoother';
 import { findAllJunctionPoints, trimAtTap } from '../model/strokeTrimUtils';
+import {
+  buildSavedElementFromSelection,
+  cloneStrokeShifted,
+  cloneTextShifted,
+  deleteSavedElementById,
+  loadAllSavedElements,
+  putSavedElement,
+} from '../model/savedElementsDb';
 import { exportArtwork, shareExportedFile, triggerDownload } from '../export/artExporter';
 
 export interface PaintUiState {
@@ -99,8 +109,12 @@ export interface PaintUiState {
   showTextEditor: boolean;
   showCustomBrushModal: boolean;
   showImageTraceModal: boolean;
+  showSaveElementModal: boolean;
+  showElementsLibraryModal: boolean;
+  savedElements: SavedElementItem[];
   editingTextElement: TextElement | null;
   activeRotationDeg: number | null;
+  showAngleGuide: boolean;
 }
 
 interface CanvasSnapshot {
@@ -111,6 +125,7 @@ interface CanvasSnapshot {
 const MAX_HISTORY = 60;
 const CUSTOM_BRUSH_STORAGE_KEY = 'paintStudio.customBrushes.v1';
 const PAINT_DYNAMICS_STORAGE_KEY = 'paintStudio.paintBrushDynamics.v1';
+const ANGLE_GUIDE_STORAGE_KEY = 'paintStudio.showAngleGuide.v1';
 
 function loadSavedPaintBrushDynamics(): PaintBrushDynamics {
   try {
@@ -166,6 +181,10 @@ const initialAspect = ASPECT_RATIOS[3]; // 16:9
 const initialCustomBrushes = typeof window !== 'undefined' ? loadSavedCustomBrushes() : [];
 const initialPaintDynamics =
   typeof window !== 'undefined' ? loadSavedPaintBrushDynamics() : { ...DEFAULT_PAINT_BRUSH_DYNAMICS };
+const initialShowAngleGuide =
+  typeof window !== 'undefined'
+    ? window.localStorage.getItem(ANGLE_GUIDE_STORAGE_KEY) !== 'false'
+    : true;
 
 const INITIAL_STATE: PaintUiState = {
   strokes: [],
@@ -212,8 +231,12 @@ const INITIAL_STATE: PaintUiState = {
   showTextEditor: false,
   showCustomBrushModal: false,
   showImageTraceModal: false,
+  showSaveElementModal: false,
+  showElementsLibraryModal: false,
+  savedElements: [],
   editingTextElement: null,
   activeRotationDeg: null,
+  showAngleGuide: initialShowAngleGuide,
 };
 
 function expandIdsWithGroups(
@@ -294,6 +317,29 @@ export function usePaintStore() {
     }
   }, [state.paintBrushDynamics]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ANGLE_GUIDE_STORAGE_KEY, String(state.showAngleGuide));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [state.showAngleGuide]);
+
+  useEffect(() => {
+    let active = true;
+    loadAllSavedElements()
+      .then((items) => {
+        if (!active) return;
+        setState((prev) => ({ ...prev, savedElements: items }));
+      })
+      .catch(() => {
+        // Ignore read errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const undoStackRef = useRef<CanvasSnapshot[]>([]);
   const redoStackRef = useRef<CanvasSnapshot[]>([]);
   const dragBaselineRef = useRef<CanvasSnapshot | null>(null);
@@ -317,6 +363,29 @@ export function usePaintStore() {
       rotationFlashTimerRef.current = null;
     }
     setState((prev) => (prev.activeRotationDeg === deg ? prev : { ...prev, activeRotationDeg: deg }));
+  }, []);
+
+  const flashActiveRotationDeg = useCallback((deg: number, durationMs = 1100) => {
+    if (!stateRef.current.showAngleGuide) return;
+    if (rotationFlashTimerRef.current !== null) {
+      window.clearTimeout(rotationFlashTimerRef.current);
+    }
+    setState((prev) => (prev.activeRotationDeg === deg ? prev : { ...prev, activeRotationDeg: deg }));
+    rotationFlashTimerRef.current = window.setTimeout(() => {
+      setState((prev) => ({ ...prev, activeRotationDeg: null }));
+      rotationFlashTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const toggleAngleGuide = useCallback(() => {
+    setState((prev) => {
+      const next = !prev.showAngleGuide;
+      return {
+        ...prev,
+        showAngleGuide: next,
+        activeRotationDeg: next ? prev.activeRotationDeg : null,
+      };
+    });
   }, []);
 
   const showToast = useCallback((message: string, duration = 2600) => {
@@ -988,21 +1057,23 @@ export function usePaintStore() {
       pushHistory({ strokes: cur.strokes, textElements: cur.textElements });
       const tS = new Map(transformStrokesAffine(selS, cx, cy, 1, 1, deltaDeg, 0).map((s) => [s.id, s]));
       const tT = new Map(transformTextsAffine(selT, cx, cy, 1, 1, deltaDeg, 0).map((t) => [t.id, t]));
-      const displayDeg = ((Math.round(deltaDeg) % 360) + 360) % 360;
+      const displayDeg = ((Math.round(-deltaDeg) % 360) + 360) % 360;
 
-      if (rotationFlashTimerRef.current !== null) {
-        window.clearTimeout(rotationFlashTimerRef.current);
+      if (cur.showAngleGuide) {
+        if (rotationFlashTimerRef.current !== null) {
+          window.clearTimeout(rotationFlashTimerRef.current);
+        }
+        rotationFlashTimerRef.current = window.setTimeout(() => {
+          setState((prev) => ({ ...prev, activeRotationDeg: null }));
+          rotationFlashTimerRef.current = null;
+        }, 1100);
       }
-      rotationFlashTimerRef.current = window.setTimeout(() => {
-        setState((prev) => ({ ...prev, activeRotationDeg: null }));
-        rotationFlashTimerRef.current = null;
-      }, 1100);
 
       setState((prev) => ({
         ...prev,
         strokes: prev.strokes.map((s) => tS.get(s.id) ?? s),
         textElements: prev.textElements.map((t) => tT.get(t.id) ?? t),
-        activeRotationDeg: displayDeg,
+        activeRotationDeg: cur.showAngleGuide ? displayDeg : null,
         canUndo: undoStackRef.current.length > 0,
         canRedo: redoStackRef.current.length > 0,
       }));
@@ -1258,6 +1329,174 @@ export function usePaintStore() {
     }));
     showToast('Group ungrouped');
   }, [pushHistory, showToast]);
+
+  const insertCountRef = useRef<number>(0);
+
+  const saveSelectedElementToLibrary = useCallback(
+    async (name: string, category: string) => {
+      const cur = stateRef.current;
+      const ids = cur.selectedElementIds;
+      const selStrokes = cur.strokes.filter(
+        (s) => ids.has(s.id) && s.brushType !== BrushType.ERASER
+      );
+      const selTexts = cur.textElements.filter((t) => ids.has(t.id));
+
+      const newItem = buildSavedElementFromSelection(
+        selStrokes,
+        selTexts,
+        name,
+        category || SAVED_ELEMENT_CATEGORIES[0]
+      );
+      if (!newItem) {
+        showToast('Select at least one element to save');
+        return;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        savedElements: [newItem, ...prev.savedElements],
+        showSaveElementModal: false,
+      }));
+      await putSavedElement(newItem);
+      showToast(`Saved "${newItem.name}" to My Elements`);
+    },
+    [showToast]
+  );
+
+  const insertSavedElementToCanvas = useCallback(
+    (elementId: string) => {
+      const cur = stateRef.current;
+      const item = cur.savedElements.find((e) => e.id === elementId);
+      if (!item) return;
+
+      const [vw, vh] = getVirtualDimensions(cur.canvasSize);
+      const maxFitW = vw * 0.82;
+      const maxFitH = vh * 0.82;
+      const itemW = Math.max(10, item.width);
+      const itemH = Math.max(10, item.height);
+      const fitScale = Math.min(1, maxFitW / itemW, maxFitH / itemH);
+
+      // Gentle stagger offset when inserting repeatedly so copies don't stack invisibly
+      const step = insertCountRef.current % 5;
+      insertCountRef.current += 1;
+      const stagger = step === 0 ? 0 : (step - 2) * 28;
+      const cx = vw * 0.5 + stagger;
+      const cy = vh * 0.5 + stagger;
+
+      pushHistory({ strokes: cur.strokes, textElements: cur.textElements });
+
+      const idMap = new Map<string, string>();
+      for (const s of item.strokes) idMap.set(s.id, makeId());
+      for (const t of item.texts) idMap.set(t.id, makeId());
+
+      const insertGroupId = item.isGrouped && item.strokes.length + item.texts.length > 1 ? makeId() : null;
+      const newIds = new Set<string>();
+
+      const nextInsertedStrokes = item.strokes.map((s) => {
+        const nid = idMap.get(s.id) ?? makeId();
+        newIds.add(nid);
+        return cloneStrokeShifted(
+          s,
+          cx,
+          cy,
+          nid,
+          insertGroupId,
+          s.autoFillSourceId ? idMap.get(s.autoFillSourceId) ?? null : null,
+          fitScale
+        );
+      });
+
+      const nextInsertedTexts = item.texts.map((t) => {
+        const nid = idMap.get(t.id) ?? makeId();
+        newIds.add(nid);
+        return cloneTextShifted(t, cx, cy, nid, insertGroupId, fitScale);
+      });
+
+      const nextStrokes = [...cur.strokes, ...nextInsertedStrokes];
+      const nextTexts = [...cur.textElements, ...nextInsertedTexts];
+      const derived = syncSelectionDerived(newIds, nextStrokes, nextTexts);
+
+      setState((prev) => ({
+        ...prev,
+        strokes: nextStrokes,
+        textElements: nextTexts,
+        selectedElementIds: newIds,
+        isSelectMode: true,
+        isTransformMode: false,
+        isTrimMode: false,
+        trimJunctionPoints: [],
+        showElementsLibraryModal: false,
+        ...derived,
+        canUndo: undoStackRef.current.length > 0,
+        canRedo: redoStackRef.current.length > 0,
+      }));
+      showToast(`Added "${item.name}" to canvas`);
+    },
+    [pushHistory, showToast]
+  );
+
+  const renameSavedElement = useCallback(
+    async (elementId: string, newName: string, newCategory?: string) => {
+      const trimmed = newName.trim().slice(0, 48);
+      if (!trimmed) return;
+      let updated: SavedElementItem | null = null;
+      setState((prev) => ({
+        ...prev,
+        savedElements: prev.savedElements.map((item) => {
+          if (item.id !== elementId) return item;
+          updated = {
+            ...item,
+            name: trimmed,
+            category: newCategory ? newCategory.trim().slice(0, 24) || item.category : item.category,
+          };
+          return updated;
+        }),
+      }));
+      if (updated) {
+        await putSavedElement(updated);
+        showToast(`Renamed to "${trimmed}"`);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteSavedElement = useCallback(
+    async (elementId: string) => {
+      const target = stateRef.current.savedElements.find((e) => e.id === elementId);
+      setState((prev) => ({
+        ...prev,
+        savedElements: prev.savedElements.filter((e) => e.id !== elementId),
+      }));
+      await deleteSavedElementById(elementId);
+      showToast(target ? `Deleted "${target.name}"` : 'Element deleted');
+    },
+    [showToast]
+  );
+
+  const importSavedElementsBackup = useCallback(
+    async (incoming: SavedElementItem[]) => {
+      if (incoming.length === 0) {
+        showToast('No valid elements found in backup file');
+        return;
+      }
+      const existingIds = new Set(stateRef.current.savedElements.map((e) => e.id));
+      const cloned: SavedElementItem[] = incoming.map((item) => ({
+        ...item,
+        id: existingIds.has(item.id) ? makeId() : item.id,
+        createdAt: item.createdAt || Date.now(),
+      }));
+      for (const item of cloned) {
+        await putSavedElement(item);
+      }
+      setState((prev) => {
+        const merged = [...cloned, ...prev.savedElements];
+        merged.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+        return { ...prev, savedElements: merged };
+      });
+      showToast(`Imported ${cloned.length} element${cloned.length > 1 ? 's' : ''}`);
+    },
+    [showToast]
+  );
 
   const createCustomBrushFromSelection = useCallback(
     (name?: string, colorMode?: 'tint' | 'original') => {
@@ -2194,6 +2433,8 @@ export function usePaintStore() {
       const perStrokeFills = new Map<string, PaintStroke[]>();
       let filledRegionCount = 0;
       let recoloredExistingFill = false;
+      let preservedAnyManualFill = false;
+      let anyFullyManuallyFilled = false;
 
       const updatedBase = baseStrokes.map((st) => {
         if (ids.has(st.id) && st.autoFillSourceId) {
@@ -2205,7 +2446,10 @@ export function usePaintStore() {
 
       for (const st of selectedDrawable) {
         if (st.autoFillSourceId) continue;
-        const { fillGroups } = extractEnclosedInteriorFills([st]);
+        const { fillGroups, preservedManualFill, fullyManuallyFilled } =
+          extractEnclosedInteriorFills([st], baseStrokes);
+        if (preservedManualFill) preservedAnyManualFill = true;
+        if (fullyManuallyFilled) anyFullyManuallyFilled = true;
         if (fillGroups.length === 0) continue;
         const created: PaintStroke[] = [];
         for (const fg of fillGroups) {
@@ -2237,7 +2481,10 @@ export function usePaintStore() {
       let combinedFill: PaintStroke[] = [];
       let combinedAnchorId: string | null = null;
       if (filledRegionCount === 0 && !recoloredExistingFill && selectedDrawable.length >= 2) {
-        const { fillGroups } = extractEnclosedInteriorFills(selectedDrawable);
+        const { fillGroups, preservedManualFill, fullyManuallyFilled } =
+          extractEnclosedInteriorFills(selectedDrawable, baseStrokes);
+        if (preservedManualFill) preservedAnyManualFill = true;
+        if (fullyManuallyFilled) anyFullyManuallyFilled = true;
         if (fillGroups.length > 0) {
           combinedAnchorId = selectedDrawable[0].id;
           for (const fg of fillGroups) {
@@ -2264,7 +2511,11 @@ export function usePaintStore() {
       }
 
       if (filledRegionCount === 0 && !recoloredExistingFill) {
-        showToast('No closed interior area inside selected element');
+        showToast(
+          anyFullyManuallyFilled
+            ? 'This area is already manually filled'
+            : 'No closed interior area inside selected element'
+        );
         return;
       }
 
@@ -2292,7 +2543,9 @@ export function usePaintStore() {
       showToast(
         recoloredExistingFill && filledRegionCount === 0
           ? 'Updated fill color'
-          : `Auto Filled inside stroke (${fillColor})`
+          : preservedAnyManualFill
+            ? `Auto Filled remaining area (${fillColor}) — manual fill kept`
+            : `Auto Filled inside stroke (${fillColor})`
       );
     },
     [pushHistory, showToast]
@@ -2346,7 +2599,9 @@ export function usePaintStore() {
         | 'showReferenceSheet'
         | 'showTextEditor'
         | 'showCustomBrushModal'
-        | 'showImageTraceModal',
+        | 'showImageTraceModal'
+        | 'showSaveElementModal'
+        | 'showElementsLibraryModal',
       open: boolean
     ) => {
       setState((prev) => ({
@@ -2479,6 +2734,8 @@ export function usePaintStore() {
     flipSelectedElements,
     rotateSelectedBy,
     setActiveRotationDeg,
+    flashActiveRotationDeg,
+    toggleAngleGuide,
     scaleOrSkewSelectedImmediate,
     updateSelectedStrokeWidthLive,
     updateSelectedStrokeTaperLive,
@@ -2490,6 +2747,11 @@ export function usePaintStore() {
     duplicateSelectedElement,
     groupSelectedElements,
     ungroupSelectedElements,
+    saveSelectedElementToLibrary,
+    insertSavedElementToCanvas,
+    renameSavedElement,
+    deleteSavedElement,
+    importSavedElementsBackup,
     createCustomBrushFromSelection,
     toggleCustomBrushColorMode,
     deleteCustomBrush,

@@ -470,6 +470,34 @@ export interface CustomBrushDefinition {
   previewUrl: string;
 }
 
+export const SAVED_ELEMENT_CATEGORIES = [
+  'General',
+  'Shapes',
+  'Icons',
+  'Text',
+  'Logos',
+  'Decor',
+] as const;
+
+export interface SavedElementItem {
+  id: string;
+  name: string;
+  category: string;
+  createdAt: number;
+  /** Deep-cloned strokes centered around (0,0) in virtual canvas coordinates */
+  strokes: PaintStroke[];
+  /** Deep-cloned text elements centered around (0,0) in virtual canvas coordinates */
+  texts: TextElement[];
+  /** Bounding box width in virtual canvas units */
+  width: number;
+  /** Bounding box height in virtual canvas units */
+  height: number;
+  /** Crisp transparent PNG preview thumbnail data URL */
+  previewUrl: string;
+  /** Whether inserted items should remain grouped together as a single unit */
+  isGrouped: boolean;
+}
+
 export interface PaintStroke {
   id: string;
   brushType: BrushType;
