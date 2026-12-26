@@ -39,7 +39,10 @@ import {
   renderSingleStroke,
 } from '../model/brushCanvasRenderer';
 import { buildTaperedOutlinePoints } from '../model/strokeSmoother';
-import { filledContoursToSmoothSvgPathD } from '../model/filledPathUtils';
+import {
+  filledContoursToExactSvgPathD,
+  filledContoursToSmoothSvgPathD,
+} from '../model/filledPathUtils';
 
 export interface ExportResult {
   blob: Blob;
@@ -653,7 +656,9 @@ function strokeToSvgNode(
   const meta = BRUSH_META[stroke.brushType];
 
   if (hasFilledPaths && stroke.filledPaths) {
-    const d = filledContoursToSmoothSvgPathD(stroke.filledPaths, 1);
+    const d = stroke.exactContours
+      ? filledContoursToExactSvgPathD(stroke.filledPaths, 2)
+      : filledContoursToSmoothSvgPathD(stroke.filledPaths, 1);
     if (!d) return '';
     return `<path id="stroke_${uid}"${groupAttr} d="${d}" fill="${paintRef}" fill-rule="evenodd" fill-opacity="${stroke.alpha.toFixed(3)}"${filterAttr}/>`;
   }

@@ -9,6 +9,7 @@ import {
   Loader2,
   PenTool,
   Palette,
+  ShieldCheck,
   Sparkles,
   Upload,
   X,
@@ -17,6 +18,7 @@ import {
   TracedColorInfo,
   TracedColorLayer,
   TracedPaletteResult,
+  buildExactInkLayerFromImage,
   buildTracedVectorLayers,
   contoursToSvgPathD,
   loadImageFromFile,
@@ -31,7 +33,7 @@ interface ImageTraceModalProps {
   store: PaintStore;
 }
 
-type DetailLevel = 'low' | 'medium' | 'high';
+type DetailLevel = 'low' | 'medium' | 'high' | 'native';
 type PreviewMode = 'traced' | 'split' | 'original';
 type TraceMode = 'color' | 'ink';
 
@@ -39,6 +41,7 @@ const DETAIL_DIM: Record<DetailLevel, number> = {
   low: 380,
   medium: 640,
   high: 1000,
+  native: Infinity,
 };
 
 interface ColorTarget {
@@ -70,11 +73,12 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Trace settings (lossless high-res sub-pixel defaults)
+  // Trace settings (lossless high-res sub-pixel defaults + 100% Black Ink Lock ON)
   const [traceMode, setTraceMode] = useState<TraceMode>('color');
-  const [inkThreshold, setInkThreshold] = useState<number>(145);
+  const [lockBlackInk, setLockBlackInk] = useState<boolean>(true);
+  const [inkThreshold, setInkThreshold] = useState<number>(155);
   const [maxColors, setMaxColors] = useState<number>(6);
-  const [detailLevel, setDetailLevel] = useState<DetailLevel>('medium');
+  const [detailLevel, setDetailLevel] = useState<DetailLevel>('high');
   const [smoothness, setSmoothness] = useState<number>(42);
   const [minArea, setMinArea] = useState<number>(0);
   const [separateShapes, setSeparateShapes] = useState<boolean>(true);
@@ -212,28 +216,55 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
     return () => window.clearTimeout(timer);
   }, [sourceImg, traceMode, inkThreshold, maxColors, detailLevel]);
 
-  // Build vector contour layers whenever selection / smoothness / minArea / threshold changes
+  // Native 100% resolution zero-loss Black Ink layer (zero downscale, zero smoothing, zero speckle loss)
+  const exactInkInfo = useMemo(() => {
+    if (!sourceImg || !lockBlackInk) return null;
+    try {
+      const hex = traceMode === 'ink' ? inkColorOverride : '#000000';
+      return buildExactInkLayerFromImage(sourceImg, virtualW, virtualH, inkThreshold, hex);
+    } catch {
+      return null;
+    }
+  }, [sourceImg, lockBlackInk, traceMode, inkColorOverride, virtualW, virtualH, inkThreshold]);
+
+  // Build vector contour layers whenever selection / smoothness / minArea / threshold / ink lock changes
   const tracedLayers: TracedColorLayer[] = useMemo(() => {
-    if (!paletteResult || selectedColorIds.size === 0) return [];
-    const raw = buildTracedVectorLayers(
-      paletteResult,
-      selectedColorIds,
-      virtualW,
-      virtualH,
-      smoothness,
-      minArea,
-      inkThreshold
-    );
-    return raw.map((layer) => ({
-      ...layer,
-      color: {
-        ...layer.color,
-        hex:
-          traceMode === 'ink'
-            ? inkColorOverride
-            : colorOverrides[layer.color.id] ?? layer.color.hex,
-      },
-    }));
+    if (traceMode === 'ink' && lockBlackInk) {
+      return exactInkInfo?.layer ? [exactInkInfo.layer] : [];
+    }
+
+    const baseLayers =
+      paletteResult && selectedColorIds.size > 0
+        ? buildTracedVectorLayers(
+            paletteResult,
+            selectedColorIds,
+            virtualW,
+            virtualH,
+            smoothness,
+            minArea,
+            inkThreshold
+          ).map((layer) => ({
+            ...layer,
+            color: {
+              ...layer.color,
+              hex:
+                traceMode === 'ink'
+                  ? inkColorOverride
+                  : colorOverrides[layer.color.id] ?? layer.color.hex,
+            },
+          }))
+        : [];
+
+    if (traceMode === 'color' && lockBlackInk && exactInkInfo?.layer) {
+      // Avoid duplicate near-black K-Means layer underneath the protected native black ink layer
+      const nonBlackLayers = baseLayers.filter((l) => {
+        const maxRgb = Math.max(l.color.r, l.color.g, l.color.b);
+        return maxRgb >= 58;
+      });
+      return [...nonBlackLayers, exactInkInfo.layer];
+    }
+
+    return baseLayers;
   }, [
     paletteResult,
     selectedColorIds,
@@ -243,6 +274,8 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
     minArea,
     inkThreshold,
     traceMode,
+    lockBlackInk,
+    exactInkInfo,
     inkColorOverride,
     colorOverrides,
   ]);
@@ -262,7 +295,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
       tracedLayers.map((l) => ({
         id: l.color.id,
         hex: l.color.hex,
-        d: contoursToSvgPathD(l.paths),
+        d: contoursToSvgPathD(l.paths, Boolean(l.exactContours)),
       })),
     [tracedLayers]
   );
@@ -476,14 +509,21 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                     </span>
                     <span>•</span>
                     <span>{totalContourCount} paths</span>
-                    {paletteResult && (
+                    {lockBlackInk && exactInkInfo ? (
+                      <>
+                        <span>•</span>
+                        <span className="text-emerald-300 font-semibold">
+                          Ink 100% ({exactInkInfo.width}×{exactInkInfo.height})
+                        </span>
+                      </>
+                    ) : paletteResult ? (
                       <>
                         <span>•</span>
                         <span>
                           {paletteResult.width}×{paletteResult.height}
                         </span>
                       </>
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
@@ -594,6 +634,61 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                   </button>
                 </div>
 
+                {/* 100% Zero-Loss Black Ink Lock */}
+                <div
+                  className={`rounded-xl border p-2.5 flex flex-col gap-2 min-w-0 transition-colors ${
+                    lockBlackInk
+                      ? 'bg-emerald-950/35 border-emerald-400/50'
+                      : 'bg-[#0F121D] border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <ShieldCheck
+                        className={`w-4 h-4 shrink-0 ${
+                          lockBlackInk ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      />
+                      <span className="text-xs font-bold text-white truncate">
+                        100% Black Ink Lock
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLockBlackInk((v) => !v)}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase whitespace-nowrap shrink-0 transition-colors ${
+                        lockBlackInk
+                          ? 'bg-emerald-400 border-emerald-300 text-slate-950'
+                          : 'bg-white/5 border-white/15 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {lockBlackInk ? 'ON • 0 Loss' : 'Off'}
+                    </button>
+                  </div>
+
+                  {lockBlackInk && (
+                    <>
+                      <label className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[10px] font-semibold text-emerald-100/90">
+                          <span>Ink Darkness Cutoff</span>
+                          <span className="font-mono-tabular text-emerald-300">{inkThreshold}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={40}
+                          max={235}
+                          value={inkThreshold}
+                          onChange={(e) => setInkThreshold(Number(e.target.value))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </label>
+                      <p className="text-[10px] text-emerald-200/80 leading-snug">
+                        Native resolution • 0 smoothing • 0 simplification • keeps every single black pixel, dot, hairline &amp; sharp corner 100% intact on top.
+                      </p>
+                    </>
+                  )}
+                </div>
+
                 {/* Color Selection List / Pure Ink Color */}
                 {traceMode === 'ink' ? (
                   <div className="rounded-xl bg-[#0F121D] border border-white/10 p-3 flex flex-col gap-2.5 min-w-0">
@@ -617,20 +712,22 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                       </label>
                     </div>
 
-                    <label className="flex flex-col gap-1">
-                      <div className="flex justify-between text-[11px] font-semibold text-slate-300">
-                        <span>Ink Threshold</span>
-                        <span className="font-mono-tabular text-emerald-300">{inkThreshold}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={30}
-                        max={235}
-                        value={inkThreshold}
-                        onChange={(e) => setInkThreshold(Number(e.target.value))}
-                        className="w-full accent-emerald-400"
-                      />
-                    </label>
+                    {!lockBlackInk && (
+                      <label className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[11px] font-semibold text-slate-300">
+                          <span>Ink Threshold</span>
+                          <span className="font-mono-tabular text-emerald-300">{inkThreshold}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={30}
+                          max={235}
+                          value={inkThreshold}
+                          onChange={(e) => setInkThreshold(Number(e.target.value))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </label>
+                    )}
                     <p className="text-[10px] text-slate-400 leading-snug">
                       Extracts every dark line, star, dot, and curve losslessly while ignoring bright colored fills like red, pink, yellow, or white.
                     </p>
@@ -765,45 +862,57 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                   )}
 
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-semibold text-slate-300">Trace Detail</span>
-                    <div className="grid grid-cols-3 gap-1">
-                      {(['low', 'medium', 'high'] as DetailLevel[]).map((lvl) => (
-                        <button
-                          key={lvl}
-                          type="button"
-                          onClick={() => setDetailLevel(lvl)}
-                          className={`py-1 rounded-lg border text-[11px] font-semibold capitalize transition-colors ${
-                            detailLevel === lvl
-                              ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                              : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
-                          }`}
-                        >
-                          {lvl}
-                        </button>
-                      ))}
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                      <span>{traceMode === 'color' && lockBlackInk ? 'Color Detail' : 'Trace Detail'}</span>
+                      {traceMode === 'ink' && lockBlackInk && (
+                        <span className="text-[10px] font-bold text-emerald-300">LOCKED 100%</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['low', 'medium', 'high', 'native'] as DetailLevel[]).map((lvl) => {
+                        const disabled = traceMode === 'ink' && lockBlackInk;
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setDetailLevel(lvl)}
+                            className={`py-1 rounded-lg border text-[10px] font-semibold capitalize transition-colors disabled:opacity-45 ${
+                              (disabled && lvl === 'native') || (!disabled && detailLevel === lvl)
+                                ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                            }`}
+                          >
+                            {lvl === 'native' ? '100%' : lvl}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <label className="flex flex-col gap-1">
+                  <label className={`flex flex-col gap-1 ${traceMode === 'ink' && lockBlackInk ? 'opacity-45 pointer-events-none' : ''}`}>
                     <div className="flex justify-between text-[11px] font-semibold text-slate-300">
                       <span>Lossless Smoothness</span>
-                      <span className="font-mono-tabular text-sky-300">{smoothness}%</span>
+                      <span className="font-mono-tabular text-sky-300">
+                        {traceMode === 'ink' && lockBlackInk ? '0% (Locked)' : `${smoothness}%`}
+                      </span>
                     </div>
                     <input
                       type="range"
                       min={0}
                       max={100}
-                      value={smoothness}
+                      value={traceMode === 'ink' && lockBlackInk ? 0 : smoothness}
+                      disabled={traceMode === 'ink' && lockBlackInk}
                       onChange={(e) => setSmoothness(Number(e.target.value))}
                       className="w-full accent-sky-400"
                     />
                   </label>
 
-                  <label className="flex flex-col gap-1">
+                  <label className={`flex flex-col gap-1 ${traceMode === 'ink' && lockBlackInk ? 'opacity-45 pointer-events-none' : ''}`}>
                     <div className="flex justify-between text-[11px] font-semibold text-slate-300">
                       <span>Filter Speckles</span>
                       <span className="font-mono-tabular text-sky-300">
-                        {minArea === 0 ? 'Off' : `${minArea} px`}
+                        {traceMode === 'ink' && lockBlackInk || minArea === 0 ? 'Off' : `${minArea} px`}
                       </span>
                     </div>
                     <input
@@ -811,7 +920,8 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                       min={0}
                       max={25}
                       step={0.5}
-                      value={minArea}
+                      value={traceMode === 'ink' && lockBlackInk ? 0 : minArea}
+                      disabled={traceMode === 'ink' && lockBlackInk}
                       onChange={(e) => setMinArea(Number(e.target.value))}
                       className="w-full accent-sky-400"
                     />

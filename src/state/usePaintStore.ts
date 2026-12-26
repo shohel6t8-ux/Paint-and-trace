@@ -2292,6 +2292,7 @@ export function usePaintStore() {
               // Leave each traced shape ungrouped so every element can be selected individually!
               groupId: null,
               filledPaths: group,
+              exactContours: Boolean(layer.exactContours),
             });
           }
         } else if (layer.paths.length > 0) {
@@ -2309,6 +2310,7 @@ export function usePaintStore() {
             gradient: null,
             groupId: layers.length > 1 ? colorGroupId : null,
             filledPaths: layer.paths,
+            exactContours: Boolean(layer.exactContours),
           });
         }
       }
@@ -2575,6 +2577,7 @@ export function usePaintStore() {
       return {
         ...st,
         filledPaths: nextFilled,
+        exactContours: false,
         points: nextFilled[0] ?? st.points,
       };
     });

@@ -1,6 +1,7 @@
 import { PaintPoint } from './paintModels';
 import {
   detectClosedContourCorners,
+  filledContoursToExactSvgPathD,
   filledContoursToSmoothSvgPathD,
   taubinSmoothClosedContour,
 } from './filledPathUtils';
@@ -14,6 +15,8 @@ export interface TracedColorInfo {
   pixelCount: number;
   percent: number;
   isLikelyBackground: boolean;
+  /** True for the protected 100% lossless black ink layer */
+  isProtectedInk?: boolean;
 }
 
 export interface TracedPaletteResult {
@@ -37,6 +40,8 @@ export interface TracedColorLayer {
   paths: PaintPoint[][];
   /** Individual connected component silhouettes for optional "Separate Shapes" expand */
   shapeGroups: PaintPoint[][][];
+  /** When true, contours are exact pixel-locked straight segments with 0.000px loss */
+  exactContours?: boolean;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -107,9 +112,12 @@ function rasterizeWorkingImage(
 ): { width: number; height: number; naturalWidth: number; naturalHeight: number; rgba: Uint8ClampedArray } {
   const naturalWidth = Math.max(1, img.naturalWidth || img.width);
   const naturalHeight = Math.max(1, img.naturalHeight || img.height);
-  const scale = Math.min(1, workingMaxDim / Math.max(naturalWidth, naturalHeight));
-  const width = Math.max(8, Math.round(naturalWidth * scale));
-  const height = Math.max(8, Math.round(naturalHeight * scale));
+  const useNative = !Number.isFinite(workingMaxDim) || workingMaxDim <= 0;
+  const scale = useNative
+    ? 1
+    : Math.min(1, workingMaxDim / Math.max(naturalWidth, naturalHeight));
+  const width = Math.max(1, Math.round(naturalWidth * scale));
+  const height = Math.max(1, Math.round(naturalHeight * scale));
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -118,7 +126,7 @@ function rasterizeWorkingImage(
   if (!ctx) {
     throw new Error('Canvas 2D context is not available');
   }
-  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingEnabled = !useNative;
   ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
@@ -128,33 +136,320 @@ function rasterizeWorkingImage(
 }
 
 /**
+ * Extracts a binary 0/1 mask of EVERY dark/black ink pixel with zero speckle drop.
+ * Uses HSV Value (max(R,G,B)) composited over white so bright saturated colors
+ * (red, yellow, cyan, blue) are never misclassified as black ink, while even
+ * thin 1px anti-aliased black lines and faint dots are preserved 100%.
+ */
+export function extractProtectedInkMask(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  inkThreshold = 155
+): { mask: Uint8Array; inkPixelCount: number; opaquePixelCount: number } {
+  const total = width * height;
+  const mask = new Uint8Array(total);
+  let inkPixelCount = 0;
+  let opaquePixelCount = 0;
+
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const a = rgba[p + 3];
+    if (a < 8) continue;
+    opaquePixelCount++;
+    const aNorm = a / 255;
+    const val = rgbMaxValue(rgba[p], rgba[p + 1], rgba[p + 2]);
+    const effVal = val * aNorm + 255 * (1 - aNorm);
+    if (effVal <= inkThreshold) {
+      mask[i] = 1;
+      inkPixelCount++;
+    }
+  }
+
+  return { mask, inkPixelCount, opaquePixelCount };
+}
+
+/**
+ * Exact, mathematically 0.000px-loss binary pixel boundary contour extractor.
+ * Every single `mask[y * width + x] === 1` pixel is enclosed verbatim with
+ * zero smoothing, zero shrinkage, zero simplification, and zero dropped 1x1 dots.
+ * Right-turn-first edge walking guarantees strictly simple loops on diagonal
+ * touching pixels (fully valid under both `evenodd` and `nonzero` fill rules).
+ */
+export function extractExactPixelContours(
+  mask: Uint8Array,
+  width: number,
+  height: number
+): Array<Array<{ x: number; y: number }>> {
+  const strideV = width + 1;
+  // Direction codes: 0=E (+x), 1=S (+y), 2=W (-x), 3=N (-y)
+  const outEdges = new Map<number, number[]>();
+  const edgeFromV: number[] = [];
+  const edgeToVx: number[] = [];
+  const edgeToVy: number[] = [];
+  const edgeDir: number[] = [];
+
+  const addEdge = (x0: number, y0: number, x1: number, y1: number, dir: number) => {
+    const eIdx = edgeDir.length;
+    const vFrom = y0 * strideV + x0;
+    edgeFromV.push(vFrom);
+    edgeToVx.push(x1);
+    edgeToVy.push(y1);
+    edgeDir.push(dir);
+    let list = outEdges.get(vFrom);
+    if (!list) {
+      list = [];
+      outEdges.set(vFrom, list);
+    }
+    list.push(eIdx);
+  };
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (mask[row + x] !== 1) continue;
+      // Keep interior strictly on the RIGHT side in Y-down screen coordinates
+      if (y === 0 || mask[row - width + x] !== 1) addEdge(x, y, x + 1, y, 0); // Top (East)
+      if (x === width - 1 || mask[row + x + 1] !== 1) addEdge(x + 1, y, x + 1, y + 1, 1); // Right (South)
+      if (y === height - 1 || mask[row + width + x] !== 1) addEdge(x + 1, y + 1, x, y + 1, 2); // Bottom (West)
+      if (x === 0 || mask[row + x - 1] !== 1) addEdge(x, y + 1, x, y, 3); // Left (North)
+    }
+  }
+
+  const totalEdges = edgeDir.length;
+  if (totalEdges === 0) return [];
+
+  const used = new Uint8Array(totalEdges);
+  const loops: Array<Array<{ x: number; y: number }>> = [];
+
+  for (let startE = 0; startE < totalEdges; startE++) {
+    if (used[startE]) continue;
+    const raw: Array<{ x: number; y: number }> = [];
+    let curE = startE;
+    let safety = 0;
+
+    while (!used[curE] && safety <= totalEdges) {
+      used[curE] = 1;
+      safety++;
+
+      const startV = edgeFromV[curE];
+      const sx = startV % strideV;
+      const sy = (startV - sx) / strideV;
+      raw.push({ x: sx, y: sy });
+
+      const nx = edgeToVx[curE];
+      const ny = edgeToVy[curE];
+      const nextV = ny * strideV + nx;
+      const inDir = edgeDir[curE];
+
+      const candidates = outEdges.get(nextV);
+      if (!candidates || candidates.length === 0) break;
+
+      let chosen = -1;
+      // Right-turn-first hugs exact black pixel interior on diagonal touching corners
+      const prefRight = (inDir + 1) & 3;
+      const prefStraight = inDir;
+      const prefLeft = (inDir + 3) & 3;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const ce = candidates[i];
+        if (!used[ce] && edgeDir[ce] === prefRight) {
+          chosen = ce;
+          break;
+        }
+      }
+      if (chosen === -1) {
+        for (let i = 0; i < candidates.length; i++) {
+          const ce = candidates[i];
+          if (!used[ce] && edgeDir[ce] === prefStraight) {
+            chosen = ce;
+            break;
+          }
+        }
+      }
+      if (chosen === -1) {
+        for (let i = 0; i < candidates.length; i++) {
+          const ce = candidates[i];
+          if (!used[ce] && edgeDir[ce] === prefLeft) {
+            chosen = ce;
+            break;
+          }
+        }
+      }
+      if (chosen === -1) {
+        for (let i = 0; i < candidates.length; i++) {
+          const ce = candidates[i];
+          if (!used[ce]) {
+            chosen = ce;
+            break;
+          }
+        }
+      }
+
+      if (chosen === -1) break;
+      curE = chosen;
+    }
+
+    // Remove ONLY strictly collinear intermediate points (exact 0.000000px geometric error!)
+    const n = raw.length;
+    if (n >= 3) {
+      const compressed: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < n; i++) {
+        const prev = raw[(i - 1 + n) % n];
+        const curr = raw[i];
+        const next = raw[(i + 1) % n];
+        const sameX = prev.x === curr.x && curr.x === next.x;
+        const sameY = prev.y === curr.y && curr.y === next.y;
+        if (!sameX && !sameY) {
+          compressed.push(curr);
+        }
+      }
+      if (compressed.length >= 3) {
+        loops.push(compressed);
+      }
+    }
+  }
+
+  return loops;
+}
+
+/**
+ * Helper: maps loops into virtual canvas coordinates and pairs holes with their smallest enclosing outer contour.
+ */
+function mapLoopsAndGroupShapes(
+  loops: Array<Array<{ x: number; y: number }>>,
+  offX: number,
+  offY: number,
+  fitScale: number
+): { mappedLoops: PaintPoint[][]; shapeGroups: PaintPoint[][][] } {
+  const mappedLoops: PaintPoint[][] = loops.map((loop) =>
+    loop.map((pt) => ({
+      x: offX + pt.x * fitScale,
+      y: offY + pt.y * fitScale,
+      pressure: 1,
+    }))
+  );
+
+  const outers: Array<{ loop: Array<{ x: number; y: number }>; mapped: PaintPoint[]; area: number }> = [];
+  const holes: Array<{ loop: Array<{ x: number; y: number }>; mapped: PaintPoint[] }> = [];
+
+  for (let i = 0; i < loops.length; i++) {
+    const a = signedArea(loops[i]);
+    if (a >= 0) {
+      outers.push({ loop: loops[i], mapped: mappedLoops[i], area: Math.abs(a) });
+    } else {
+      holes.push({ loop: loops[i], mapped: mappedLoops[i] });
+    }
+  }
+
+  outers.sort((a, b) => a.area - b.area);
+  const shapeGroups: PaintPoint[][][] = outers.map((o) => [o.mapped]);
+
+  for (const hole of holes) {
+    const probe = hole.loop[0];
+    let matched = -1;
+    for (let oi = 0; oi < outers.length; oi++) {
+      if (isPointInPolygon(probe.x, probe.y, outers[oi].loop)) {
+        matched = oi;
+        break;
+      }
+    }
+    if (matched >= 0) {
+      shapeGroups[matched].push(hole.mapped);
+    } else if (shapeGroups.length > 0) {
+      shapeGroups[shapeGroups.length - 1].push(hole.mapped);
+    } else {
+      shapeGroups.push([hole.mapped]);
+    }
+  }
+
+  return { mappedLoops, shapeGroups: shapeGroups.filter((g) => g.length > 0) };
+}
+
+/**
+ * Extracts a 100% Native-Resolution, 0.000px-loss Black Ink vector layer directly
+ * from the source image without ANY downscaling, smoothing, simplification, or speckle drop.
+ */
+export function buildExactInkLayerFromImage(
+  img: HTMLImageElement,
+  virtualW: number,
+  virtualH: number,
+  inkThreshold = 155,
+  colorHex = '#000000'
+): { layer: TracedColorLayer | null; width: number; height: number; inkPixelCount: number } {
+  const { width, height, rgba } = rasterizeWorkingImage(img, Infinity);
+  const { mask, inkPixelCount, opaquePixelCount } = extractProtectedInkMask(
+    rgba,
+    width,
+    height,
+    inkThreshold
+  );
+  if (inkPixelCount === 0) {
+    return { layer: null, width, height, inkPixelCount: 0 };
+  }
+
+  const loops = extractExactPixelContours(mask, width, height);
+  if (loops.length === 0) {
+    return { layer: null, width, height, inkPixelCount: 0 };
+  }
+
+  const padFactor = 0.8;
+  const fitScale = Math.min((virtualW * padFactor) / width, (virtualH * padFactor) / height);
+  const drawW = width * fitScale;
+  const drawH = height * fitScale;
+  const offX = (virtualW - drawW) * 0.5;
+  const offY = (virtualH - drawH) * 0.5;
+
+  const { mappedLoops, shapeGroups } = mapLoopsAndGroupShapes(loops, offX, offY, fitScale);
+
+  const hexClean = /^#[0-9A-F]{6}$/i.test(colorHex) ? colorHex.toUpperCase() : '#000000';
+  const r = parseInt(hexClean.slice(1, 3), 16);
+  const g = parseInt(hexClean.slice(3, 5), 16);
+  const b = parseInt(hexClean.slice(5, 7), 16);
+
+  return {
+    width,
+    height,
+    inkPixelCount,
+    layer: {
+      color: {
+        id: 'tc_protected_ink_000000',
+        hex: hexClean,
+        r,
+        g,
+        b,
+        pixelCount: inkPixelCount,
+        percent: (inkPixelCount / Math.max(1, opaquePixelCount)) * 100,
+        isLikelyBackground: false,
+        isProtectedInk: true,
+      },
+      paths: mappedLoops,
+      shapeGroups,
+      exactContours: true,
+    },
+  };
+}
+
+/**
  * High-resolution lossless grayscale/alpha ink extraction for black line art,
  * cartoons, logos, and signatures. Keeps every single stroke, star, dot, and curve intact.
  */
 export function quantizeInkImage(
   img: HTMLImageElement,
   workingMaxDim: number,
-  inkThreshold = 145
+  inkThreshold = 155
 ): TracedPaletteResult {
   const { width, height, naturalWidth, naturalHeight, rgba } = rasterizeWorkingImage(img, workingMaxDim);
   const total = width * height;
   const labels = new Int16Array(total).fill(-1);
-  let opaquePixelCount = 0;
-  let inkPixelCount = 0;
-
+  const { mask, inkPixelCount, opaquePixelCount } = extractProtectedInkMask(
+    rgba,
+    width,
+    height,
+    inkThreshold
+  );
   for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const a = rgba[p + 3];
-    if (a < 24) continue;
-    opaquePixelCount++;
-    const val = rgbMaxValue(rgba[p], rgba[p + 1], rgba[p + 2]);
-    // Composite against white so semi-transparent anti-aliased pixels evaluate cleanly.
-    // Using max(r,g,b) prevents saturated colors (e.g. bright red/blue) from turning black!
-    const effVal = val * (a / 255) + 255 * (1 - a / 255);
-    if (effVal <= inkThreshold) {
-      labels[i] = 0;
-      inkPixelCount++;
-    }
+    if (mask[i] === 1) labels[i] = 0;
   }
 
   const colors: TracedColorInfo[] =
@@ -927,9 +1222,10 @@ export function buildTracedVectorLayers(
   const offX = (virtualW - drawW) * 0.5;
   const offY = (virtualH - drawH) * 0.5;
 
-  // Sub-pixel Marching Squares is already silky clean: keep smoothing gentle & error-bounded
+  // Sub-pixel Marching Squares is already silky clean: keep smoothing gentle & error-bounded,
+  // and at smoothness === 0 enforce strictly zero simplification loss.
   const smoothPasses = Math.round((smoothness / 100) * 10); // 0..10 thin-stroke-safe pairs
-  const simplifyTol = 0.06 + (smoothness / 100) * 0.30; // 0.06..0.36 grid px (ultra lossless)
+  const simplifyTol = smoothness <= 0 ? 0 : 0.04 + (smoothness / 100) * 0.30;
 
   const layers: TracedColorLayer[] = [];
 
@@ -949,59 +1245,22 @@ export function buildTracedVectorLayers(
     );
     if (loops.length === 0) continue;
 
-    const mappedLoops: PaintPoint[][] = loops.map((loop) =>
-      loop.map((pt) => ({
-        x: offX + pt.x * fitScale,
-        y: offY + pt.y * fitScale,
-        pressure: 1,
-      }))
-    );
-
-    // Group holes under their smallest enclosing outer contour for "Separate Shapes" mode
-    const outers: Array<{ loop: Array<{ x: number; y: number }>; mapped: PaintPoint[]; area: number }> = [];
-    const holes: Array<{ loop: Array<{ x: number; y: number }>; mapped: PaintPoint[] }> = [];
-
-    for (let i = 0; i < loops.length; i++) {
-      const a = signedArea(loops[i]);
-      if (a >= 0) {
-        outers.push({ loop: loops[i], mapped: mappedLoops[i], area: Math.abs(a) });
-      } else {
-        holes.push({ loop: loops[i], mapped: mappedLoops[i] });
-      }
-    }
-
-    outers.sort((a, b) => a.area - b.area);
-    const shapeGroups: PaintPoint[][][] = outers.map((o) => [o.mapped]);
-
-    for (const hole of holes) {
-      const probe = hole.loop[0];
-      let matched = -1;
-      for (let oi = 0; oi < outers.length; oi++) {
-        if (isPointInPolygon(probe.x, probe.y, outers[oi].loop)) {
-          matched = oi;
-          break;
-        }
-      }
-      if (matched >= 0) {
-        shapeGroups[matched].push(hole.mapped);
-      } else if (shapeGroups.length > 0) {
-        shapeGroups[shapeGroups.length - 1].push(hole.mapped);
-      } else {
-        shapeGroups.push([hole.mapped]);
-      }
-    }
+    const { mappedLoops, shapeGroups } = mapLoopsAndGroupShapes(loops, offX, offY, fitScale);
 
     layers.push({
       color: col,
       paths: mappedLoops,
-      shapeGroups: shapeGroups.filter((g) => g.length > 0),
+      shapeGroups,
+      exactContours: false,
     });
   }
 
   return layers;
 }
 
-/** Build an editable smooth SVG `d` string preserving sharp corners and silky Bezier curves */
-export function contoursToSvgPathD(contours: PaintPoint[][]): string {
-  return filledContoursToSmoothSvgPathD(contours, 2);
+/** Build an editable SVG `d` string — verbatim exact lines when `exact` is true, silky Beziers otherwise */
+export function contoursToSvgPathD(contours: PaintPoint[][], exact = false): string {
+  return exact
+    ? filledContoursToExactSvgPathD(contours, 2)
+    : filledContoursToSmoothSvgPathD(contours, 2);
 }

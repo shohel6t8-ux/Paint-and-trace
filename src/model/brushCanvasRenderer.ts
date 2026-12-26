@@ -27,7 +27,10 @@ import {
   computeStampPlacements,
 } from './brushTextureUtils';
 import { buildTaperedOutlinePoints } from './strokeSmoother';
-import { traceSmoothFilledContoursToCtx } from './filledPathUtils';
+import {
+  traceExactFilledContoursToCtx,
+  traceSmoothFilledContoursToCtx,
+} from './filledPathUtils';
 
 export interface StrokeBoundsRect {
   left: number;
@@ -130,8 +133,16 @@ export function traceOutlinePath(ctx: CanvasRenderingContext2D, outlinePts: Pain
   ctx.closePath();
 }
 
-export function traceFilledContours(ctx: CanvasRenderingContext2D, paths: PaintPoint[][]): void {
-  traceSmoothFilledContoursToCtx(ctx, paths);
+export function traceFilledContours(
+  ctx: CanvasRenderingContext2D,
+  paths: PaintPoint[][],
+  exact = false
+): void {
+  if (exact) {
+    traceExactFilledContoursToCtx(ctx, paths);
+  } else {
+    traceSmoothFilledContoursToCtx(ctx, paths);
+  }
 }
 
 function isProPaintStroke(stroke: PaintStroke): boolean {
@@ -391,7 +402,7 @@ export function renderSingleStroke(
     ctx.lineJoin = 'round';
     ctx.lineWidth = hasFilledPaths ? Math.max(2.5, 4 / Math.max(0.25, viewportScale)) : isFilledOutline ? 8 : stroke.strokeWidth + 10;
     if (hasFilledPaths && stroke.filledPaths) {
-      traceFilledContours(ctx, stroke.filledPaths);
+      traceFilledContours(ctx, stroke.filledPaths, Boolean(stroke.exactContours));
     } else if (outlinePts) {
       traceOutlinePath(ctx, outlinePts);
     } else {
@@ -569,7 +580,7 @@ function drawStrokeGeometry(
 
   if (stroke.filledPaths && stroke.filledPaths.length > 0) {
     ctx.globalAlpha = safeAlpha;
-    traceFilledContours(ctx, stroke.filledPaths);
+    traceFilledContours(ctx, stroke.filledPaths, Boolean(stroke.exactContours));
     ctx.fill('evenodd');
     if (extraWidth > 0.5) {
       ctx.lineWidth = extraWidth;

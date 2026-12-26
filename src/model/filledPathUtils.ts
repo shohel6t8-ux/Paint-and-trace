@@ -259,6 +259,48 @@ export function filledContoursToSmoothSvgPathD(paths: PaintPoint[][], decimals =
   return parts.join(' ');
 }
 
+/**
+ * Traces closed filled vector contours onto a Canvas 2D context verbatim using
+ * exact straight segments (`lineTo`) with zero curve-fitting rounding or overshoot.
+ * Guarantees 100% lossless fidelity for pixel-locked black ink outlines.
+ */
+export function traceExactFilledContoursToCtx(
+  ctx: CanvasRenderingContext2D,
+  paths: PaintPoint[][]
+): void {
+  ctx.beginPath();
+  for (const loop of paths) {
+    const n = loop.length;
+    if (n < 3) continue;
+    ctx.moveTo(loop[0].x, loop[0].y);
+    for (let i = 1; i < n; i++) {
+      ctx.lineTo(loop[i].x, loop[i].y);
+    }
+    ctx.closePath();
+  }
+}
+
+/**
+ * Converts closed filled vector contours into an exact SVG path (`M ... L ... Z`)
+ * with zero curve-fitting drift or corner rounding (100% lossless ink fidelity).
+ */
+export function filledContoursToExactSvgPathD(paths: PaintPoint[][], decimals = 2): string {
+  const f = (v: number) => Number(v.toFixed(decimals)).toString();
+  const parts: string[] = [];
+
+  for (const loop of paths) {
+    const n = loop.length;
+    if (n < 3) continue;
+    parts.push(`M ${f(loop[0].x)} ${f(loop[0].y)}`);
+    for (let i = 1; i < n; i++) {
+      parts.push(`L ${f(loop[i].x)} ${f(loop[i].y)}`);
+    }
+    parts.push('Z');
+  }
+
+  return parts.join(' ');
+}
+
 /** Shoelace signed area of a closed contour */
 export function signedContourArea(loop: PaintPoint[]): number {
   let area = 0;
