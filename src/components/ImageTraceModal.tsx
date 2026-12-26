@@ -683,7 +683,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({ store }) => {
                         />
                       </label>
                       <p className="text-[10px] text-emerald-200/80 leading-snug">
-                        Native resolution • 0 smoothing • 0 simplification • keeps every single black pixel, dot, hairline &amp; sharp corner 100% intact on top.
+                        Native resolution • 0 speckle loss • smooth plain vector curves while keeping every dot, dash &amp; sharp corner 100% intact on top.
                       </p>
                     </>
                   )}

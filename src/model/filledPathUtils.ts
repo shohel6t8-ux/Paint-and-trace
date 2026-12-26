@@ -126,21 +126,24 @@ export function taubinSmoothClosedContour(
 function getRenderCornerMask(loop: PaintPoint[]): boolean[] {
   const n = loop.length;
   const isCorner = new Array<boolean>(n).fill(false);
-  // Keep small 4-6 vertex Marching Squares micro-dots smooth and round
-  if (n < 7) return isCorner;
+  // Keep small Marching Squares micro-dots & short dashes silky round
+  if (n < 8) return isCorner;
+  const win = Math.max(2, Math.min(4, Math.floor(n / 8)));
   for (let i = 0; i < n; i++) {
     const prev = loop[(i - 1 + n) % n];
     const curr = loop[i];
     const next = loop[(i + 1) % n];
     const tightAngle = contourTurnAngleDeg(prev, curr, next);
-    if (tightAngle >= 56) {
+    if (tightAngle < 42) continue;
+
+    const prevW = loop[(i - win + n) % n];
+    const nextW = loop[(i + win) % n];
+    const wideAngle = contourTurnAngleDeg(prevW, curr, nextW);
+
+    // Require wide-span directional turn so pixel staircases along smooth diagonals
+    // never get flagged as sharp corners, while real V-tips & caps stay razor sharp.
+    if (wideAngle >= 52 || (tightAngle >= 78 && wideAngle >= 38)) {
       isCorner[i] = true;
-    } else if (tightAngle >= 40) {
-      const prev2 = loop[(i - 2 + n) % n];
-      const next2 = loop[(i + 2) % n];
-      if (contourTurnAngleDeg(prev2, curr, next2) >= 62) {
-        isCorner[i] = true;
-      }
     }
   }
   return isCorner;
